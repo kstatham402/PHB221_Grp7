@@ -1,0 +1,403 @@
+---
+title: "Preliminary analysis"
+output: html_notebook
+---
+
+Read data
+```{r}
+births <- read.csv(
+  "C:/Users/nanc/Downloads/ncbirths.csv",
+  na.strings = c("NA", "")
+)
+
+getwd()
+
+file.exists("C:/Users/nanc/Downloads/ncbirths.csv")
+```
+
+Convert categorical variables into factors and specify the reference group
+```{r}
+births$marital <- factor(
+  births$marital,
+  levels = c("married", "not married")
+)
+
+births$gender <- factor(
+  births$gender,
+  levels = c("female", "male")
+)
+
+births$habit <- factor(
+  births$habit,
+  levels = c("nonsmoker", "smoker")
+)
+
+births$whitemom <- factor(
+  births$whitemom,
+  levels = c("white", "not white")
+)
+```
+
+Specify the variables required for this analysis
+```{r}
+variables <- c(
+  "weight",
+  "fage",
+  "mage",
+  "weeks",
+  "visits",
+  "marital",
+  "gained",
+  "gender",
+  "habit",
+  "whitemom"
+)
+```
+
+Keep records where all the above variables are not missing.
+```{r}
+analysis_data <- births[
+  complete.cases(births[variables]),
+  variables
+]
+
+cat("Original sample size:", nrow(births), "\n")
+cat("Sample size for regression:", nrow(analysis_data), "\n")
+
+```
+
+Fit a multiple linear regression model
+```{r}
+fit <- lm(
+  weight ~ fage + mage + weeks + visits + marital + gained + gender + habit + whitemom,
+  data = analysis_data
+)
+
+summary(fit)
+
+confint(fit, level = 0.95)
+
+```
+
+
+```{r scatterplot-matrix, fig.width=12, fig.height=10, out.width="100%"}
+d <- model.frame(fit)
+
+numeric_vars <- c(
+  "weight", "fage", "mage",
+  "weeks", "visits", "gained"
+)
+
+panel_with_cor <- function(x, y, ...){
+  panel.smooth(x, y, ...)
+  valid <- complete.cases(x, y)
+  R2 <- cor(x[valid], y[valid], method = "pearson")
+  n <- sum(valid)
+  limits <- par("usr")
+  
+  text(
+    x = limits[1] + 0.04 * (limits[2] - limits[1]),
+    y = limits[4] - 0.05 * (limits[4] - limits[3]),
+    labels = sprintf("R^2 = %.2f; n = %d", R2, n),
+    adj = c(0, 1),
+    cex = 0.75,
+    col = "black"
+  )
+}
+
+pairs(
+  d[numeric_vars],
+  
+  labels = c(
+    "Birth weight\n(lb)",
+    "Father's age\n(years)",
+    "Mother's age\n(years)",
+    "Gestational age\n(weeks)",
+    "Prenatal\nvisits",
+    "Maternal weight\ngain (lb)"
+  ),
+  
+  lower.panel = panel_with_cor,
+  upper.panel = NULL,
+  pch = 16,
+  cex = 0.4,
+  col = adjustcolor("#286090", alpha.f = 0.35),
+  main = NULL
+)
+
+```
+
+
+Effects plots
+```{r}
+reference <- data.frame(
+  fage = mean(d$fage),
+  mage = mean(d$mage),
+  weeks = mean(d$weeks),
+  visits = mean(d$visits),
+  marital = "married",
+  gained = mean(d$gained),
+  gender = "female",
+  habit = "nonsmoker",
+  whitemom = "white"
+)
+
+week_values <- seq(
+  quantile(d$weeks, 0.05),
+  quantile(d$weeks, 0.95),
+  length.out = 100
+)
+
+new_week <- reference[rep(1, 100), ]
+new_week$weeks <- week_values
+
+pred_week <- predict(
+  fit,
+  newdata = new_week,
+  interval = "confidence"
+)
+
+plot(
+  week_values, pred_week[, "fit"],
+  type = "n",
+  ylim = range(pred_week[, c("lwr", "upr")]),
+  xlab = "Weeks",
+  ylab = "Predicted mean birth weight (lb)",
+  main = "Adjusted association with weeks"
+)
+
+polygon(
+  c(week_values, rev(week_values)),
+  c(pred_week[, "lwr"], rev(pred_week[, "upr"])),
+  col = adjustcolor("#286090", alpha.f = 0.2),
+  border = NA
+)
+
+lines(
+  week_values, pred_week[, "fit"],
+  col = "#286090",
+  lwd = 2
+)
+
+
+new_smoke <- reference[rep(1, 2), ]
+new_smoke$habit <- c("nonsmoker", "smoker")
+
+pred_smoke <- predict(
+  fit,
+  newdata = new_smoke,
+  interval = "confidence"
+)
+
+plot(
+  1:2, pred_smoke[, "fit"],
+  xaxt = "n",
+  xlim = c(0.5, 2.5),
+  ylim = range(pred_smoke[, c("lwr", "upr")]),
+  pch = 19,
+  col = "#286090",
+  cex = 1.4,
+  xlab = "Maternal smoking status",
+  ylab = "Predicted mean birth weight (lb)",
+  main = "Adjusted mean birth weight by smoking status"
+)
+
+axis(
+  1,
+  at = 1:2,
+  labels = c("Nonsmoker", "Smoker")
+)
+
+arrows(
+  x0 = 1:2,
+  y0 = pred_smoke[, "lwr"],
+  x1 = 1:2,
+  y1 = pred_smoke[, "upr"],
+  angle = 90,
+  code = 3,
+  length = 0.08,
+  col = "#286090"
+)
+
+```
+Added-variable plots
+```{r added-variable-plots, fig.width=11, fig.height=9, out.width="100%"}
+X <- model.matrix(fit)[, -1, drop = FALSE]
+y <- model.response(model.frame(fit))
+
+selected <- c("weeks", "gained", "habitsmoker", "mage")
+
+titles <- c(
+  "Gestational age",
+  "Maternal weight gain",
+  "Smoking status",
+  "Mother's age"
+)
+
+
+old_par <- par(no.readonly = TRUE)
+
+
+par(
+  mfrow = c(2, 2),
+  mar = c(4, 4, 3, 1),
+  mgp = c(2.5, 0.7, 0),
+  cex = 0.85
+)
+
+for (i in seq_along(selected)) {
+
+  variable <- selected[i]
+
+  other_X <- X[
+    , colnames(X) != variable,
+    drop = FALSE
+  ]
+
+  
+  residual_y <- residuals(lm(y ~ other_X))
+
+  
+  residual_x <- residuals(lm(X[, variable] ~ other_X))
+
+  plot(
+    residual_x, residual_y,
+    pch = 16,
+    cex = 0.5,
+    col = adjustcolor("#286090", alpha.f = 0.4),
+    xlab = paste("Residualized", variable),
+    ylab = "Residualized birth weight (lb)",
+    main = titles[i]
+  )
+
+  abline(h = 0, v = 0, col = "gray85")
+
+  abline(
+    lm(residual_y ~ residual_x),
+    col = "#C05040",
+    lwd = 2
+  )
+}
+
+
+par(old_par)
+```
+
+
+
+Residual plot
+```{r residual-plots, fig.width=11, fig.height=9, out.width="100%"}
+old_par <- par(no.readonly = TRUE)
+par(
+  mfrow = c(2, 2),
+  mar = c(4, 4, 3, 1),
+  mgp = c(2.5, 0.7, 0),
+  cex = 0.85
+)
+
+plot(
+  fit,
+  which = c(1, 2, 3, 5)
+)
+
+par(old_par)
+
+```
+
+Regression Summary
+```{r}
+
+coef_table <- summary(fit)$coefficients
+ci <- confint(fit)
+
+
+regression_results <- data.frame(
+  term = rownames(coef_table),
+  estimate = coef_table[, "Estimate"],
+  std_error = coef_table[, "Std. Error"],
+  t_value = coef_table[, "t value"],
+  p_value = coef_table[, "Pr(>|t|)"],
+  ci_lower = ci[, 1],
+  ci_upper = ci[, 2],
+  row.names = NULL
+)
+
+print(regression_results)
+
+
+term_labels <- c(
+  fage = "Father's age (+1 year)",
+  mage = "Mother's age (+1 year)",
+  weeks = "Gestational age (+1 week)",
+  visits = "Prenatal visits (+1 visit)",
+  "maritalnot married" = "Not married vs married",
+  gained = "Maternal weight gain (+1 lb)",
+  gendermale = "Male vs female infant",
+  habitsmoker = "Smoker vs nonsmoker",
+  "whitemomnot white" = "Not white vs white"
+)
+
+r <- subset(
+  regression_results,
+  term != "(Intercept)"
+)
+
+ppt_table <- data.frame(
+  Factor = unname(term_labels[r$term]),
+
+  `Adjusted difference (lb)` = sprintf(
+    "%.3f", r$estimate
+  ),
+
+  `95% CI` = sprintf(
+    "(%.3f, %.3f)", r$ci_lower, r$ci_upper
+  ),
+
+  `p-value` = ifelse(
+    r$p_value < 0.001,
+    "<0.001",
+    sprintf("%.3f", r$p_value)
+  ),
+
+  check.names = FALSE
+)
+
+print(ppt_table, row.names = FALSE)
+
+
+s <- summary(fit)
+
+model_summary <- data.frame(
+  N = nobs(fit),
+  R_squared = s$r.squared,
+  Adjusted_R_squared = s$adj.r.squared,
+  Residual_SE_lb = s$sigma,
+  F_statistic = unname(s$fstatistic["value"]),
+  Numerator_df = unname(s$fstatistic["numdf"]),
+  Denominator_df = unname(s$fstatistic["dendf"])
+)
+
+print(model_summary)
+
+
+write.csv(
+  regression_results,
+  "regression_results_full.csv",
+  row.names = FALSE
+)
+
+write.csv(
+  ppt_table,
+  "regression_table_PPT.csv",
+  row.names = FALSE
+)
+
+write.csv(
+  model_summary,
+  "model_summary.csv",
+  row.names = FALSE
+)
+
+```
+
+
