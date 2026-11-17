@@ -1,0 +1,15 @@
+Interpretation of the preliminary results
+
+The preliminary multiple linear regression used 800 complete observations from the ncbirths dataset. The model included parental age, gestational age, prenatal visits, marital status, maternal weight gain, infant sex, maternal smoking, and maternal race classification. It explained approximately 45.4% of the observed variation in birth weight, with an adjusted R² of 0.448 and a residual standard error of 1.070 lb. These results indicate meaningful explanatory value, although they do not establish predictive accuracy or confirm that all model assumptions are satisfied.
+
+Maternal smoking was associated with lower birth weight after adjustment for the other included variables. Infants born to mothers who smoked had an estimated mean birth weight 0.324 lb lower, equivalent to approximately 147 g, than infants born to nonsmokers (95% CI: −0.569 to −0.079 lb; two-sided p = 0.0097). This finding supports further investigation of smoking as the primary exposure.
+
+Gestational age showed the strongest positive pairwise correlation with birth weight among the continuous variables examined, he corresponding squared correlation is approximately 0.636. In the fitted model, each additional gestational week was associated with a 0.320 lb increase in mean birth weight, holding the other variables constant.
+
+Maternal weight gain and male infant sex were also positively associated with birth weight. A 10 lb increase in maternal weight gain corresponded to an estimated 0.102 lb increase in birth weight, while male infants weighed approximately 0.379 lb more than female infants after adjustment. Marital status and the dataset’s maternal race classification also showed adjusted differences.
+
+Father’s age, mother’s age, and prenatal visits did not show clear independent linear associations in the current model. 
+
+The diagnostic plots suggest that model refinement is warranted. The residual-versus-fitted plot shows systematic curvature, indicating possible misspecification of the conditional mean. The Q–Q plot is approximately linear in its central region but departs from the reference line in the tails. The scale–location plot suggests possible changes in residual variability. 
+
+Complete-case selection is another important limitation. The full model excluded 200 of the original 1,000 observations, with father’s age missing in 171 records. Among retained observations, 10.5% were smokers, compared with 21.1% among excluded observations with known smoking status. The retained and excluded groups also differed in maternal age, marital status, and mean birth weight. These differences raise concerns about selection but do not, by themselves, identify the missing-data mechanism or establish the direction of bias.
