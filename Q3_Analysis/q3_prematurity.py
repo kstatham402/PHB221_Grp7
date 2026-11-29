@@ -1,10 +1,6 @@
-"""Q3: logistic regression for prematurity in OpenIntro ncbirths.
+"""Q3: logistic regression for prematurity in OpenIntro ncbirths."""
 
-Usage: python q3_prematurity.py [URL-or-local-CSV] [--output-dir DIR]
-Defaults to the Rdatasets CSV mirror of OpenIntro ncbirths.
-Writes an Excel workbook and three PNGs beside this script by default.
-Dependencies: numpy, pandas, scipy, scikit-learn, matplotlib, openpyxl
-"""
+
 
 import argparse
 import warnings
