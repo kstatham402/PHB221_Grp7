@@ -1,0 +1,63 @@
+Births: 1000 | Complete cases: 998 
+   weight age_group     habit     weeks 
+        0         0         1         2 
+
+under35  35plus 
+    866     132 
+          n  mean_lb    sd_lb
+under35 867 7.097232 1.485477
+35plus  133 7.125564 1.659082
+                               difference_lb      ci_low   ci_high two_sided_p
+Unadjusted, all available         0.02833208 -0.27265787 0.3293220   0.8527932
+Unadjusted, common sample         0.05492074 -0.22139731 0.3312388   0.6965942
+Adjusted for smoking and weeks    0.16184544 -0.04249225 0.3661831   0.1204360
+
+Call:
+lm(formula = weight ~ age_group + habit + weeks, data = cc)
+
+Residuals:
+    Min      1Q  Median      3Q     Max 
+-3.3599 -0.6912 -0.0472  0.6781  4.3928 
+
+Coefficients:
+                Estimate Std. Error t value Pr(>|t|)    
+(Intercept)     -6.12395    0.46315 -13.222  < 2e-16 ***
+age_group35plus  0.16185    0.10413   1.554 0.120436    
+habitsmoker     -0.35059    0.10613  -3.303 0.000989 ***
+weeks            0.34567    0.01203  28.745  < 2e-16 ***
+---
+Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+
+Residual standard error: 1.112 on 994 degrees of freedom
+Multiple R-squared:  0.4566,	Adjusted R-squared:  0.455 
+F-statistic: 278.4 on 3 and 994 DF,  p-value: < 2.2e-16
+
+                      2.5 %     97.5 %
+(Intercept)     -7.03280644 -5.2150903
+age_group35plus -0.04249225  0.3661831
+habitsmoker     -0.55885713 -0.1423241
+weeks            0.32207331  0.3692692
+
+Sensitivity model with a quadratic term for gestational weeks:
+   estimate                                   p 
+ 0.15987374 -0.03962813  0.35937562  0.11613870 
+Largest Cook's distance: 0.0270019 
+R version 4.6.1 (2026-06-24 ucrt)
+Platform: x86_64-w64-mingw32/x64
+Running under: Windows 11 x64 (build 26200)
+
+Matrix products: default
+  LAPACK version 3.12.1
+
+locale:
+[1] C
+system code page: 65001
+
+time zone: America/Los_Angeles
+tzcode source: internal
+
+attached base packages:
+[1] stats     graphics  grDevices utils     datasets  methods   base     
+
+loaded via a namespace (and not attached):
+[1] compiler_4.6.1
