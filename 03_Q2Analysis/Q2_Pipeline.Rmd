@@ -1,30 +1,346 @@
 ---
-title: "Q2_Pipeline"
+title: "Q2 Analysis"
 author: "Kara Statham"
 date: "2026-11-25"
 output: html_document
+params:
+  show_code: FALSE   # FALSE hides code in the knitted output
 ---
 
-```{r setup, include=FALSE}
-knitr::opts_chunk$set(echo = TRUE)
+```{r global-options, include=FALSE}
+knitr::opts_chunk$set(echo = params$show_code, message = FALSE, warning = FALSE)
 ```
 
-## R Markdown
+## 1. Analysis pipeline - Set up
 
-This is an R Markdown document. Markdown is a simple formatting syntax for authoring HTML, PDF, and MS Word documents. For more details on using R Markdown see <http://rmarkdown.rstudio.com>.
+```{r setup}
+# Packages -------------------------------------------------------------
+pkgs <- c("tidyverse", "broom", "car", "knitr", "kableExtra")
+missing_pkgs <- pkgs[!pkgs %in% rownames(installed.packages())]
+if (length(missing_pkgs)) install.packages(missing_pkgs)
+invisible(lapply(pkgs, library, character.only = TRUE))
+theme_set(theme_minimal(base_size = 12))
+set.seed(221)
 
-When you click the **Knit** button a document will be generated that includes both content as well as the output of any embedded R code chunks within the document. You can embed an R code chunk like this:
+fmt_p <- function(p) ifelse(p < 0.001, "<0.001", sprintf("%.3f", p))
+bg    <- "#F5F3EE"   # background colour used by the slide figures
 
-```{r cars}
-summary(cars)
+# Data -----------------------------------------------------------------
+path <- "../01_data/ncbirths.csv"
+if (file.exists(path)) {
+  nc <- read.csv(path, stringsAsFactors = TRUE)
+} else if (requireNamespace("openintro", quietly = TRUE)) {
+  nc <- as.data.frame(openintro::ncbirths)
+} else {
+  nc <- read.csv("https://www.openintro.org/data/csv/ncbirths.csv", stringsAsFactors = TRUE)
+}
+
+# Outcome / exposure coding, centre gestational age at 40 weeks ---------
+nc <- nc %>%
+  mutate(
+    low     = as.integer(lowbirthweight == "low"),               # 1 = low birth weight
+    habit   = factor(habit, levels = c("nonsmoker", "smoker")),  # reference = nonsmoker
+    weeks_c = weeks - 40
+  )
 ```
 
-## Including Plots
 
-You can also embed plots, for example:
+## 2. Univariable screen (p < 0.05)
 
-```{r pressure, echo=FALSE}
-plot(pressure)
+```{r screen}
+# weight, premie, mature are excluded (outcome-defining / derived)
+excluded   <- c("weight", "premie", "mature")
+candidates <- setdiff(c("fage", "mage", "mature", "weeks", "premie", "visits",
+                        "gained", "weight", "gender", "habit", "marital", "whitemom"),
+                      excluded)
+
+screen_one <- function(v) {
+  d <- nc %>% transmute(low, x = .data[[v]]) %>% filter(!is.na(low), !is.na(x))
+  if (!is.numeric(d$x)) d$x <- droplevels(factor(d$x))
+  m     <- glm(low ~ x, data = d, family = binomial)
+  p_lrt <- drop1(m, test = "Chisq")$`Pr(>Chi)`[2]               # overall LRT p-value
+  co    <- coef(summary(m))[-1, , drop = FALSE]
+  ci    <- suppressMessages(confint(m))[-1, , drop = FALSE]     # profile-likelihood CI
+  tibble(variable = v, OR = exp(co[, 1]), lo = exp(ci[, 1]), hi = exp(ci[, 2]), p = p_lrt)
+}
+
+screen <- map_dfr(candidates, screen_one) %>% arrange(p)
+selected_vars <- screen %>% filter(p < 0.05) %>% pull(variable) %>% unique()
+
+# Slide table (green = carried forward, red = not carried forward)
+nice <- c(weeks    = "Weeks (per wk)",
+          marital  = "Marital (not married vs married)",
+          visits   = "Visits (per visit)",
+          gained   = "Weight gain (per lb)",
+          whitemom = "White mother (vs not white)",
+          habit    = "Smoking (smoker vs nonsmoker)",
+          gender   = "Gender (male vs female)",
+          fage     = "Father age (per yr)",
+          mage     = "Mother age (per yr)")
+
+screen_tab <- screen %>%
+  mutate(Variable  = unname(nice[variable]),
+         OR        = sprintf("%.2f", OR),
+         `95% CI`  = sprintf("%.2f - %.2f", lo, hi),
+         `p (LRT)` = fmt_p(p),
+         carried   = p < 0.05)
+
+screen_tab %>%
+  select(Variable, OR, `95% CI`, `p (LRT)`) %>%
+  kbl(align = "lrrr") %>%
+  kable_styling(full_width = FALSE, font_size = 14) %>%
+  row_spec(0, bold = TRUE) %>%
+  row_spec(which(screen_tab$carried),  background = "#e3f1e3") %>%
+  row_spec(which(!screen_tab$carried), background = "#f8e1e0")
 ```
 
-Note that the `echo = FALSE` parameter was added to the code chunk to prevent printing of the R code that generated the plot.
+## 3. Collinearity check (VIF >= 5 -> drop)
+
+```{r collinearity, fig.width=9, fig.height=6}
+d2 <- nc %>% select(all_of(selected_vars)) %>% filter(complete.cases(.))
+
+# Pairwise association (|Spearman| / Cramer's V / sqrt(eta^2); all 0-1)
+cramers_v <- function(a, b) {
+  tb  <- table(a, b)
+  chi <- suppressWarnings(chisq.test(tb, correct = FALSE)$statistic)
+  as.numeric(sqrt(chi / (sum(tb) * (min(dim(tb)) - 1))))
+}
+pair_assoc <- function(x, y) {
+  if (is.numeric(x) && is.numeric(y)) abs(cor(x, y, method = "spearman"))
+  else if (!is.numeric(x) && !is.numeric(y)) cramers_v(x, y)
+  else { num <- if (is.numeric(x)) x else y; fac <- if (is.numeric(x)) y else x
+         sqrt(summary(lm(num ~ fac))$r.squared) }
+}
+assoc_mat <- outer(selected_vars, selected_vars,
+                   Vectorize(function(a, b) pair_assoc(d2[[a]], d2[[b]])))
+dimnames(assoc_mat) <- list(selected_vars, selected_vars)
+
+# VIF (dummy response: VIF depends only on the predictors)
+dd <- d2; dd$.y <- rnorm(nrow(dd))
+v  <- car::vif(lm(reformulate(selected_vars, ".y"), data = dd))
+vif_res <- if (is.matrix(v)) {
+  tibble(variable = rownames(v), VIF = v[, "GVIF^(1/(2*Df))"]^2)
+} else {
+  tibble(variable = names(v), VIF = as.numeric(v))
+}
+
+drop_collinear <- vif_res$variable[vif_res$VIF >= 5]
+final_vars     <- setdiff(selected_vars, drop_collinear)   # variables entering Model A
+
+# Slide figure: lower triangle = pairwise association, diagonal = VIF
+vars  <- selected_vars
+lab_h <- c(weeks = "Weeks", marital = "Marital", visits = "Visits",
+           gained = "Weight gain", whitemom = "White mother")
+x_lev <- lab_h[vars]
+y_lev <- rev(lab_h[vars])
+
+tri <- as.data.frame(as.table(assoc_mat)) %>%
+  setNames(c("v_row", "v_col", "assoc")) %>%
+  mutate(i = match(v_row, vars), j = match(v_col, vars)) %>%
+  filter(i > j) %>%
+  mutate(x = factor(lab_h[as.character(v_col)], levels = x_lev),
+         y = factor(lab_h[as.character(v_row)], levels = y_lev))
+
+diag_df <- vif_res %>%
+  mutate(x = factor(lab_h[variable], levels = x_lev),
+         y = factor(lab_h[variable], levels = y_lev))
+
+ggplot() +
+  geom_tile(data = tri, aes(x, y, fill = assoc), colour = "white", linewidth = 1.2) +
+  geom_text(data = tri, aes(x, y, label = sprintf("%.2f", assoc), colour = assoc > 0.25), size = 6) +
+  geom_tile(data = diag_df, aes(x, y), fill = "grey88", colour = "white", linewidth = 1.2) +
+  geom_text(data = diag_df, aes(x, y, label = sprintf("VIF\n%.2f", VIF)),
+            colour = "grey20", size = 5, fontface = "bold", lineheight = 0.9) +
+  scale_colour_manual(values = c(`TRUE` = "white", `FALSE` = "grey20"), guide = "none") +
+  scale_fill_gradient(low = "white", high = "#C0392B", limits = c(0, 1), name = "|association|") +
+  scale_x_discrete(labels = scales::label_wrap(8)) +
+  coord_fixed() +
+  labs(x = NULL, y = NULL) +
+  theme(panel.grid   = element_blank(),
+        axis.text    = element_text(size = 16, colour = "grey10"),
+        legend.title = element_text(size = 13),
+        legend.text  = element_text(size = 12))
+```
+
+# 4. What factors are associated with low birth weight? (Model A)
+
+```{r modelA}
+# Centre numeric predictors at their mean (weeks_c is already centred at 40)
+make_dat <- function(vars) {
+  d <- nc %>% select(low, all_of(unique(vars))) %>% filter(complete.cases(.))
+  for (v in setdiff(names(d)[sapply(d, is.numeric)], c("low", "weeks_c")))
+    d[[v]] <- d[[v]] - mean(d[[v]])
+  d
+}
+
+varsA <- sub("^weeks$", "weeks_c", final_vars)
+dA    <- make_dat(varsA)
+cat("n =", nrow(dA), "of", nrow(nc), "(", nrow(nc) - nrow(dA), "dropped ) |",
+    sum(dA$low), "low birth weight events\n")
+
+fit_A <- glm(reformulate(varsA, "low"), data = dA, family = binomial)
+```
+
+```{r modelA-plots, fig.width=7, fig.height=5}
+# Labels ---------------------------------------------------------------
+lab_alone <- c(weeks = "Weeks", marital = "Not married", visits = "Visits",
+               gained = "Weight gain", whitemom = "White mother")
+lab_tog   <- c(weeks_c = "Weeks", "maritalnot married" = "Not married",
+               visits = "Visits", gained = "Weight gain", whitemomwhite = "White mother")
+
+# Alone (univariable) vs together (Model A) ----------------------------
+alone <- screen %>%
+  filter(variable %in% names(lab_alone)) %>%
+  transmute(label = unname(lab_alone[variable]), model = "Alone", OR = OR, lo = lo, hi = hi, p = p)
+
+together <- tidy(fit_A, exponentiate = TRUE, conf.int = TRUE) %>%
+  filter(term != "(Intercept)") %>%
+  transmute(label = unname(lab_tog[term]), model = "Together",
+            OR = estimate, lo = conf.low, hi = conf.high, p = p.value)
+
+# ---- Left panel: forest plot ----
+dat_f <- bind_rows(alone, together) %>%
+  mutate(label = factor(label, levels = rev(unname(lab_alone))),
+         model = factor(model, levels = c("Together", "Alone")))
+pd <- position_dodge(width = 0.7)
+
+p_forest <- ggplot(dat_f, aes(x = OR, y = label, colour = model, group = model)) +
+  geom_vline(xintercept = 1, linetype = "dashed", colour = "grey40") +
+  geom_linerange(aes(xmin = lo, xmax = hi), orientation = "y", linewidth = 1.1, position = pd) +
+  geom_point(size = 3.5, position = pd) +
+  geom_text(aes(x = hi, label = sprintf("%.2f", OR)),
+            position = pd, hjust = -0.25, size = 4, show.legend = FALSE) +
+  scale_colour_manual(values = c(Alone = "#4A7FB5", Together = "#8E97A6"), breaks = c("Alone", "Together")) +
+  scale_x_log10(breaks = c(0.5, 1, 2, 4)) +
+  coord_cartesian(xlim = c(0.35, 6), clip = "off") +
+  labs(x = NULL, y = NULL, colour = NULL,
+       title   = "Odds ratios: each variable alone vs. all together",
+       caption = "Odds ratio (log scale, 95% CI)") +
+  theme_minimal(base_size = 13) +
+  theme(plot.background = element_rect(fill = bg, colour = NA),
+        panel.background = element_rect(fill = bg, colour = NA),
+        panel.grid = element_blank(),
+        axis.text.y = element_text(size = 13, colour = "grey15"),
+        axis.text.x = element_text(colour = "grey35"),
+        plot.title = element_text(size = 11, colour = "grey30", hjust = 0.5),
+        plot.title.position = "plot",
+        plot.caption = element_text(size = 13, colour = "grey15", hjust = 0.5, margin = margin(t = 8)),
+        plot.caption.position = "plot",
+        legend.position = "top", legend.justification.top = "center", legend.location = "plot",
+        legend.text = element_text(size = 12),
+        plot.margin = margin(10, 15, 10, 15))
+p_forest
+
+# ---- Right panel: p-values before vs after adjustment ----
+lvl     <- unname(lab_alone)
+p_floor <- 1e-6   # cap very small p-values so the axis stays readable
+
+dat_p <- bind_rows(alone %>% transmute(label, model = "Before", p),
+                   together %>% transmute(label, model = "After", p)) %>%
+  mutate(row   = match(label, lvl),
+         y     = (length(lvl) + 1 - row) + ifelse(model == "Before", 0.2, -0.2),
+         x     = -log10(pmax(p, p_floor)),
+         sig   = ifelse(p < 0.05, "sig", "ns"),
+         model = factor(model, levels = c("Before", "After")))
+
+bands <- tibble(row = seq_along(lvl)) %>%
+  mutate(center = length(lvl) + 1 - row, ymin = center - 0.5, ymax = center + 0.5,
+         shade  = ifelse(row %% 2 == 1, "band", "none"))
+
+brks   <- -log10(c(0.5, 0.05, 0.01, 0.001, 1e-4, 1e-5, 1e-6))
+labs_x <- c("0.5", "0.05", "0.01", "0.001", "1e-4", "1e-5", "<1e-6")
+
+p_pv <- ggplot(dat_p, aes(x = x, y = y, colour = sig, shape = model)) +
+  geom_rect(data = bands, inherit.aes = FALSE,
+            aes(xmin = -Inf, xmax = Inf, ymin = ymin, ymax = ymax, fill = shade)) +
+  scale_fill_manual(values = c(band = "#E6E2D8", none = bg), guide = "none") +
+  geom_vline(xintercept = -log10(0.05), linetype = "dashed", colour = "grey40") +
+  geom_point(size = 4.5, stroke = 1.6) +
+  scale_colour_manual(values = c(sig = "#3E8E5A", ns = "#C0583F"), guide = "none") +
+  scale_shape_manual(values = c(Before = 16, After = 1)) +
+  guides(shape = guide_legend(override.aes = list(colour = "grey30", size = 4))) +
+  scale_y_continuous(breaks = length(lvl):1, labels = lvl) +
+  scale_x_continuous(breaks = brks, labels = labs_x) +
+  coord_cartesian(xlim = c(0, 6.5), ylim = c(0.5, length(lvl) + 0.5), expand = FALSE, clip = "off") +
+  labs(x = NULL, y = NULL, shape = NULL,
+       title   = "P-values before vs. after adjustment",
+       caption = "p-value (log scale; dashed line = 0.05)\nGreen = significant, red = not significant") +
+  theme_minimal(base_size = 13) +
+  theme(plot.background = element_rect(fill = bg, colour = NA),
+        panel.background = element_rect(fill = bg, colour = NA),
+        panel.grid = element_blank(),
+        axis.text.y = element_text(size = 13, colour = "grey15"),
+        axis.text.x = element_text(colour = "grey35"),
+        plot.title = element_text(size = 12, colour = "grey30", hjust = 0.5),
+        plot.title.position = "plot",
+        plot.caption = element_text(size = 12, colour = "grey15", hjust = 0.5, margin = margin(t = 8)),
+        plot.caption.position = "plot",
+        legend.position = "top", legend.justification.top = "center", legend.location = "plot",
+        legend.text = element_text(size = 12),
+        plot.margin = margin(10, 15, 10, 15))
+p_pv
+# ggsave("pvalues_before_after.png", p_pv, width = 7, height = 5, dpi = 300)
+```
+
+# 5. Does the smoking effect differ by gestational age? (Model B)
+
+```{r modelB}
+# Structure fixed in advance: habit + weeks_c + habit x weeks_c + adjustment set
+adj <- setdiff(varsA, "weeks_c")
+dB  <- make_dat(c("habit", varsA))
+
+f0   <- reformulate(c("habit", "weeks_c", adj), "low")   # no interaction
+f1   <- reformulate(c("habit * weeks_c", adj), "low")    # Model B (with interaction)
+fit0 <- glm(f0, data = dB, family = binomial)
+fit1 <- glm(f1, data = dB, family = binomial)
+
+# Likelihood-ratio test (H0: beta3 = 0), 1 df
+lrt <- anova(fit0, fit1, test = "Chisq"); lrt
+p_primary <- lrt$`Pr(>Chi)`[2]
+
+int_row <- tidy(fit1, exponentiate = TRUE, conf.int = TRUE) %>%
+  filter(term == "habitsmoker:weeks_c")
+cat(sprintf("LRT p = %s | Interaction OR per extra week = %.2f (95%% CI %.2f to %.2f)\n",
+            fmt_p(p_primary), int_row$estimate, int_row$conf.low, int_row$conf.high))
+```
+
+```{r modelB-plot, fig.width=7, fig.height=4.5}
+# Smoking OR at a given gestational age (delta method)
+or_at <- function(model, w) {
+  b <- coef(model); V <- vcov(model)
+  L <- setNames(rep(0, length(b)), names(b))
+  L["habitsmoker"] <- 1; L["habitsmoker:weeks_c"] <- w - 40
+  est <- sum(L * b); se <- sqrt(drop(t(L) %*% V %*% L))
+  tibble(weeks = w, OR = exp(est), lo = exp(est - 1.96 * se), hi = exp(est + 1.96 * se),
+         p = 2 * pnorm(-abs(est / se)))
+}
+
+wk_pts <- c(32, 34, 36, 38, 40, 42)
+dat_or <- map_dfr(wk_pts, ~ or_at(fit1, .x)) %>%
+  mutate(sig = ifelse(p < 0.05, "sig", "ns"),
+         txt = format(signif(OR, 2), trim = TRUE, drop0trailing = TRUE))
+x_labs <- ifelse(wk_pts == 42, "42 wks", as.character(wk_pts))
+
+p_or <- ggplot(dat_or, aes(x = weeks, y = OR, colour = sig)) +
+  geom_hline(yintercept = 1, linetype = "dashed", colour = "black") +
+  geom_linerange(aes(ymin = lo, ymax = hi), linewidth = 1) +
+  geom_point(size = 4) +
+  geom_text(aes(label = txt), nudge_x = 0.25, hjust = 0, size = 4.2, colour = "grey30", show.legend = FALSE) +
+  scale_colour_manual(values = c(sig = "#C0583F", ns = "#8E97A6"), guide = "none") +
+  scale_y_log10(breaks = c(0.1, 1, 10, 100), labels = c("0.1", "1", "10", "100")) +
+  scale_x_continuous(breaks = wk_pts, labels = x_labs) +
+  coord_cartesian(xlim = c(30.8, 43.3), ylim = c(0.03, 100), clip = "off") +
+  labs(x = NULL, y = NULL, title = "Smoking odds ratio by gestational age (log scale, 95% CI)") +
+  theme_minimal(base_size = 13) +
+  theme(plot.background = element_rect(fill = bg, colour = NA),
+        panel.background = element_rect(fill = bg, colour = NA),
+        panel.grid.minor = element_blank(),
+        panel.grid.major.x = element_blank(),
+        panel.grid.major.y = element_line(colour = "grey85", linewidth = 0.5),
+        axis.text.x = element_text(size = 13, colour = "grey15"),
+        axis.text.y = element_text(colour = "grey35"),
+        plot.title = element_text(size = 11, colour = "grey30", hjust = 0.5),
+        plot.title.position = "plot",
+        plot.margin = margin(10, 15, 10, 15))
+p_or
+```
