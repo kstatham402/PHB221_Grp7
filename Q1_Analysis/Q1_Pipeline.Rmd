@@ -1,0 +1,273 @@
+---
+title: "Q1 Analysis"
+author: "Kara Statham"
+date: "2026-11-25"
+output: html_document
+---
+```{r global-options, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)
+```
+
+
+
+Set up
+
+```{r setup}
+pkgs <- c("tidyverse", "broom", "car", "glmnet", "knitr", "kableExtra")
+missing_pkgs <- pkgs[!pkgs %in% rownames(installed.packages())]
+if (length(missing_pkgs)) install.packages(missing_pkgs)
+invisible(lapply(pkgs, library, character.only = TRUE))
+
+theme_set(theme_minimal(base_size = 12))
+fmt_p <- function(p) ifelse(p < 0.001, "<0.001", sprintf("%.3f", p))
+bg    <- "#FFFFFF"
+
+set.seed(221)
+
+
+path <- "../01_data/ncbirths.csv"
+nc <- read.csv(path, stringsAsFactors = TRUE)
+
+# encode LBW, smoking & gest'
+nc <- nc %>%
+  mutate(
+    low     = as.integer(lowbirthweight == "low"),
+    habit   = factor(habit, levels = c("nonsmoker", "smoker")),
+    weeks_c = weeks - 40
+  )
+
+excluded   <- c("weight", "premie", "mature")
+candidates <- setdiff(c("fage", "mage", "mature", "weeks", "premie", "visits",
+                        "gained", "weight", "gender", "habit", "marital", "whitemom"),
+                      excluded)
+
+term_map <- tribble(
+  ~variable, ~term,                 ~label,                            ~short,
+  "weeks",   "weeks_c",             "Weeks (per wk)",                  "Weeks",
+  "marital", "maritalnot married",  "Marital (not married vs married)","Not married",
+  "visits",  "visits",              "Visits (per visit)",              "Visits",
+  "gained",  "gained",              "Weight gain (per lb)",            "Weight gain",
+  "whitemom","whitemomwhite",       "White mother (vs not white)",     "White mother",
+  "habit",   "habitsmoker",         "Smoking (smoker vs nonsmoker)",   "Smoker",
+  "gender",  "gendermale",          "Gender (male vs female)",         "Male",
+  "fage",    "fage",                "Father age (per yr)",             "Father age",
+  "mage",    "mage",                "Mother age (per yr)",             "Mother age"
+)
+
+```
+
+```{r}
+NUMERIC     <- c("fage", "mage", "weeks", "visits", "gained", "weight")
+CATEGORICAL <- c("mature", "premie", "lowbirthweight", "gender",
+                 "habit", "marital", "whitemom")
+
+NUM_LABELS <- c(fage = "Father's age (yrs)", mage = "Mother's age (yrs)",
+                weeks = "Gestation (weeks)", visits = "Hospital visits",
+                gained = "Weight gained (lbs)", weight = "Birth weight (lbs)")
+CAT_LABELS <- c(mature = "Maturity", premie = "Premie status",
+                lowbirthweight = "Low birth weight", gender = "Baby's gender",
+                habit = "Smoking habit", marital = "Marital status",
+                whitemom = "Mother's race")
+
+```
+
+
+Univariate Log Reg (unadjusted associations)
+
+
+```{r screen}
+screen_one <- function(v) {
+  d <- nc %>% transmute(low, x = .data[[v]]) %>% filter(!is.na(low), !is.na(x))
+  if (!is.numeric(d$x)) d$x <- droplevels(factor(d$x))
+  m     <- glm(low ~ x, data = d, family = binomial)
+  p_lrt <- drop1(m, test = "Chisq")$`Pr(>Chi)`[2]
+  co    <- coef(summary(m))[-1, , drop = FALSE]
+  ci    <- suppressMessages(confint(m))[-1, , drop = FALSE]
+  tibble(variable = v, n = nrow(d), OR = exp(co[, 1]), lo = exp(ci[, 1]),
+         hi = exp(ci[, 2]), p = p_lrt)
+}
+
+screen <- map_dfr(candidates, screen_one) %>% arrange(p)
+print(as.data.frame(screen), digits = 3)
+```
+
+
+Collinearity check
+
+- (|Spearman| / Cramer's V / sqrt(eta^2); all 0-1)
+- $VIF \geq 5$ = threshold
+
+
+```{r collinearity, fig.width=10, fig.height=7}
+vars_all <- candidates
+d2 <- nc %>% select(all_of(vars_all)) %>% filter(complete.cases(.))
+
+ 
+cramers_v <- function(a, b) {
+  tb  <- table(a, b)
+  chi <- suppressWarnings(chisq.test(tb, correct = FALSE)$statistic)
+  as.numeric(sqrt(chi / (sum(tb) * (min(dim(tb)) - 1))))
+}
+pair_assoc <- function(x, y) {
+  if (is.numeric(x) && is.numeric(y)) abs(cor(x, y, method = "spearman"))
+  else if (!is.numeric(x) && !is.numeric(y)) cramers_v(x, y)
+  else { num <- if (is.numeric(x)) x else y; fac <- if (is.numeric(x)) y else x
+         sqrt(summary(lm(num ~ fac))$r.squared) }
+}
+assoc_mat <- outer(vars_all, vars_all,
+                   Vectorize(function(a, b) pair_assoc(d2[[a]], d2[[b]])))
+dimnames(assoc_mat) <- list(vars_all, vars_all)
+
+dd <- d2; dd$.y <- rnorm(nrow(dd))
+v  <- car::vif(lm(reformulate(vars_all, ".y"), data = dd))
+vif_res <- if (is.matrix(v)) {
+  tibble(variable = rownames(v), VIF = v[, "GVIF^(1/(2*Df))"]^2)
+} else {
+  tibble(variable = names(v), VIF = as.numeric(v))
+}
+cat("VIF Flag:",
+    if (any(vif_res$VIF >= 5)) paste(vif_res$variable[vif_res$VIF >= 5], collapse = ", ") else "none",
+    "\n Max VIF =", sprintf("%.2f", max(vif_res$VIF)), "\n")
+
+ALL_LABELS <- c(NUM_LABELS, CAT_LABELS)
+
+vars  <- vars_all
+lab_h <- ALL_LABELS
+x_lev <- unname(lab_h[vars])
+y_lev <- rev(unname(lab_h[vars]))
+
+tri <- as.data.frame(as.table(assoc_mat)) %>%
+  setNames(c("v_row", "v_col", "assoc")) %>%
+  mutate(i = match(v_row, vars), j = match(v_col, vars)) %>%
+  filter(i > j) %>%
+  mutate(x = factor(lab_h[as.character(v_col)], levels = x_lev),
+         y = factor(lab_h[as.character(v_row)], levels = y_lev))
+
+diag_df <- vif_res %>%
+  mutate(x = factor(lab_h[variable], levels = x_lev),
+         y = factor(lab_h[variable], levels = y_lev))
+font_fam <- "Times New Roman"
+
+ggplot() +
+  geom_tile(data = tri, aes(x, y, fill = assoc), colour = "white", linewidth = 1.2) +
+  geom_text(data = tri, aes(x, y, label = sprintf("%.2f", assoc), colour = assoc > 0.25),
+            size = 4.5, family = font_fam) +
+  geom_tile(data = diag_df, aes(x, y), fill = "grey88", colour = "white", linewidth = 1.2) +
+  geom_text(data = diag_df, aes(x, y, label = sprintf("VIF\n%.2f", VIF)),
+            colour = "grey20", size = 3.8, fontface = "bold", lineheight = 0.9,
+            family = font_fam) +
+  scale_colour_manual(values = c(`TRUE` = "white", `FALSE` = "grey20"), guide = "none") +
+  scale_fill_gradient(low = "white", high = "#C0392B", limits = c(0, 1), name = "|association|") +
+  scale_x_discrete(labels = scales::label_wrap(8)) +
+  labs(x = NULL, y = NULL,
+       title = "Pairwise Association & VIF Values",
+       caption = "Figure 6.1") +
+  theme(text = element_text(family = font_fam),
+        panel.grid   = element_blank(),
+        axis.text    = element_text(size = 13, colour = "grey10"),
+        legend.title = element_text(size = 12),
+        legend.text  = element_text(size = 11),
+        plot.title   = element_text(face = "bold", size = 16, hjust = 0.5),
+        plot.title.position = "plot",
+        plot.caption = element_text(hjust = 0.5, size = 14,
+                                    margin = margin(t = 10)),
+        plot.caption.position = "plot")
+```
+
+Multivar' logistic regression model (adjusted associations)
+
+```{r modelA}
+make_dat <- function(vars) {
+  d <- nc %>% select(low, all_of(unique(vars))) %>% filter(complete.cases(.))
+  for (v in setdiff(names(d)[sapply(d, is.numeric)], c("low", "weeks_c")))
+    d[[v]] <- d[[v]] - mean(d[[v]])
+  d
+}
+
+varsA <- sub("^weeks$", "weeks_c", vars_all)
+dA    <- make_dat(varsA)
+
+n <- nrow(dA)
+events <- sum(dA$low)
+
+cat("Sample size:", n, "| LBW events:", events, "\n")
+
+fit_A <- glm(reformulate(varsA, "low"), data = dA, family = binomial)
+
+adj_or <- tidy(fit_A, exponentiate = TRUE, conf.int = TRUE) %>%
+  filter(term != "(Intercept)") %>%
+  transmute(term, OR_adj = estimate, lo_adj = conf.low, hi_adj = conf.high)
+
+adj_p <- drop1(fit_A, test = "Chisq") %>%
+  as.data.frame() %>% rownames_to_column("term") %>%
+  filter(term != "<none>") %>%
+  transmute(variable = ifelse(term == "weeks_c", "weeks", term),
+            p_adj = `Pr(>Chi)`)
+
+adj_res <- term_map %>%
+  select(variable, term) %>%
+  left_join(adj_or, by = "term") %>%
+  left_join(adj_p,  by = "variable") %>%
+  transmute(variable, OR = OR_adj, lo = lo_adj, hi = hi_adj, p = p_adj) %>%
+  arrange(p)
+
+print(as.data.frame(adj_res), digits = 3)
+
+```
+
+
+LASSO w/ BS selection frq
+
+```{r}
+X <- model.matrix(reformulate(varsA), data = dA)[, -1]
+y <- dA$low
+
+set.seed(221)
+cv  <- cv.glmnet(X, y, family = "binomial", alpha = 1, nfolds = 10)
+cf  <- coef(cv, s = "lambda.1se")
+kept_full <- setNames(as.vector(cf[-1] != 0), colnames(X))
+
+B <- 200
+sel_mat <- replicate(B, {
+  i   <- sample(nrow(X), replace = TRUE)
+  cvb <- cv.glmnet(X[i, ], y[i], family = "binomial", alpha = 1, nfolds = 10)
+  as.vector(coef(cvb, s = "lambda.1se")[-1] != 0)
+})
+rownames(sel_mat) <- colnames(X)
+
+sel_freq <- tibble(term = colnames(X), freq = rowMeans(sel_mat),
+                   kept_full = kept_full[colnames(X)]) %>%
+  left_join(term_map %>% select(term, variable), by = "term") %>%
+  mutate(short = unname(ALL_LABELS[variable]),
+         short = factor(short, levels = short[order(freq)]),
+         kept  = ifelse(kept_full, "Kept in full-data LASSO",
+                                   "Dropped in full-data LASSO"))
+```
+
+
+```{r lasso, fig.width=8, fig.height=5.5}
+ggplot(sel_freq, aes(x = freq, y = short, fill = kept)) +
+  geom_col(width = 0.7) +
+  geom_vline(xintercept = 0.8, linetype = "dashed", colour = "grey40") +
+  geom_text(aes(label = sprintf("%.0f%%", 100 * freq)), hjust = -0.15, size = 4,
+            colour = "grey20", family = font_fam) +
+  scale_fill_manual(values = c("Kept in full-data LASSO"    = "#3E8E5A",
+                               "Dropped in full-data LASSO" = "#C0583F"), name = NULL) +
+  scale_x_continuous(labels = scales::percent_format(accuracy = 1),
+                     limits = c(0, 1.08), breaks = seq(0, 1, 0.2)) +
+  labs(x = "Selection Frequency", y = NULL,
+       title = "LASSO selection frequency by variable",
+       caption = "Figure 6.2") +
+  theme_minimal(base_size = 13, base_family = font_fam) +
+  theme(plot.background  = element_rect(fill = bg, colour = NA),
+        panel.background = element_rect(fill = bg, colour = NA),
+        panel.grid.major.y = element_blank(),
+        panel.grid.minor   = element_blank(),
+        axis.text.y = element_text(size = 13, colour = "grey15"),
+        plot.title  = element_text(size = 13, colour = "grey30", hjust = 0.5),
+        plot.title.position = "plot",
+        plot.caption = element_text(hjust = 0.5, size = 11,
+                                    margin = margin(t = 10)),
+        plot.caption.position = "plot",
+        legend.position = "top")
+```

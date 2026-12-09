@@ -1,0 +1,299 @@
+---
+title: "Exploratory_Analysis"
+author: "Kara Statham"
+date: "2026-12-08"
+output: html_document
+---
+```{r global-options, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)
+```
+
+```{r}
+pkgs <- c("tidyverse", "patchwork", "GGally")
+missing_pkgs <- pkgs[!pkgs %in% rownames(installed.packages())]
+if (length(missing_pkgs)) install.packages(missing_pkgs)
+invisible(lapply(pkgs, library, character.only = TRUE))
+
+DATA_PATH <- "../01_data/ncbirths.csv"
+
+NUMERIC     <- c("fage", "mage", "weeks", "visits", "gained", "weight")
+CATEGORICAL <- c("mature", "premie", "lowbirthweight", "gender",
+                 "habit", "marital", "whitemom")
+
+NUM_LABELS <- c(fage = "Father's age (yrs)", mage = "Mother's age (yrs)",
+                weeks = "Gestation (weeks)", visits = "Hospital visits",
+                gained = "Weight gained (lbs)", weight = "Birth weight (lbs)")
+CAT_LABELS <- c(mature = "Maturity", premie = "Premie status",
+                lowbirthweight = "Low birth weight", gender = "Baby's gender",
+                habit = "Smoking habit", marital = "Marital status",
+                whitemom = "Mother's race")
+
+```
+
+```{r}
+fill_c <- "#9ecae1"; edge_c <- "#4292c6"; line_c <- "#08519c"
+panel_c <- "#f7fbff"; grid_c <- "#c6dbef"
+
+theme_eda <- function(base_size = 12) {
+  theme_minimal(base_size = base_size, base_family = "serif") +
+    theme(panel.background = element_rect(fill = panel_c, colour = NA),
+          panel.grid.major.x = element_blank(),
+          panel.grid.minor = element_blank(),
+          panel.grid.major.y = element_line(colour = grid_c, linewidth = 0.4),
+          axis.line = element_line(colour = fill_c),
+          plot.title = element_text(face = "bold", hjust = 0.5))
+}
+
+```
+
+Load Data
+
+```{r}
+df <- read.csv(DATA_PATH, stringsAsFactors = FALSE)
+names(df) <- trimws(names(df))
+df <- df %>% mutate(across(all_of(CATEGORICAL), as.factor))
+
+cat("Shape:", nrow(df), "rows x", ncol(df), "columns\n")
+cat("\nColumn types:\n"); print(sapply(df, class))
+cat("\nFirst rows:\n"); print(head(df))
+
+```
+
+Numeric Summary
+```{r}
+num_summary <- df %>%
+  select(all_of(NUMERIC)) %>%
+  pivot_longer(everything(), names_to = "variable") %>%
+  group_by(variable) %>%
+  summarise(count = sum(!is.na(value)), mean = mean(value, na.rm = TRUE),
+            sd = sd(value, na.rm = TRUE), min = min(value, na.rm = TRUE),
+            q25 = quantile(value, 0.25, na.rm = TRUE),
+            median = median(value, na.rm = TRUE),
+            q75 = quantile(value, 0.75, na.rm = TRUE),
+            max = max(value, na.rm = TRUE), .groups = "drop") %>%
+  mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
+  arrange(match(variable, NUMERIC))
+print(num_summary)
+
+```
+
+Skews
+```{r}
+skew_adj <- function(x) {
+  x <- x[!is.na(x)]; n <- length(x)
+  m <- mean(x); s <- sd(x)
+  (n / ((n - 1) * (n - 2))) * sum(((x - m) / s)^3)
+}
+print(round(sapply(df[NUMERIC], skew_adj), 2))
+
+```
+
+Categorical summary
+
+```{r}
+for (col in CATEGORICAL) {
+  cat("\n", col, ":\n", sep = "")
+  tab <- table(df[[col]], useNA = "ifany")
+  lev <- names(tab)
+  lev[is.na(lev)] <- "NaN"
+  print(data.frame(level = lev,
+                   n = as.vector(tab),
+                   `%` = round(as.vector(tab) / nrow(df) * 100, 1),
+                   check.names = FALSE))
+}
+
+```
+
+Missing values and duplicates
+
+```{r}
+missing <- colSums(is.na(df))
+missing <- sort(missing[missing > 0], decreasing = TRUE)
+
+if (length(missing)) print(missing) else cat("None\n")
+cat("\nDuplicate rows:", sum(duplicated(df)), "\n")
+
+ALL_LABELS <- c(NUM_LABELS, CAT_LABELS)
+
+if (length(missing)) {
+  miss_df <- tibble(variable = names(missing), n = as.integer(missing),
+                    pct = n / nrow(df) * 100) %>%
+    mutate(variable = coalesce(unname(ALL_LABELS[variable]), variable),
+           variable = fct_reorder(variable, pct),
+           label = sprintf("%.1f%% (n=%d)", pct, n))
+
+  p_miss <- ggplot(miss_df, aes(pct, variable)) +
+    geom_col(fill = fill_c, colour = edge_c, width = 0.5) +
+    geom_text(aes(label = label), hjust = -0.1, size = 4, family = "serif") +
+    scale_x_continuous(limits = c(0, max(miss_df$pct) * 1.35)) +
+    labs(x = "% missing", y = NULL, title = "Missing Values by Variable",
+         caption = "Figure 3.1") +
+    theme_eda(13) +
+    theme(plot.caption = element_text(hjust = 0.5, size = 11,
+                                      margin = margin(t = 10)),
+          plot.caption.position = "plot")
+  print(p_miss)
+}
+
+```
+
+Plots
+
+```{r}
+hist_plot <- function(col) {
+  x <- df[[col]][!is.na(df[[col]])]
+  bw <- diff(range(x)) / 25
+  lines_df <- tibble(stat = c("Mean", "Median"),
+                     value = c(mean(x), median(x)))
+  ggplot(tibble(x), aes(x)) +
+    geom_histogram(binwidth = bw, fill = fill_c, colour = edge_c,
+                   linewidth = 0.3) +
+    geom_density(aes(y = after_stat(density) * length(x) * bw),
+                 colour = line_c, linewidth = 0.8) +
+    geom_vline(data = lines_df,
+               aes(xintercept = value, colour = stat, linetype = stat),
+               linewidth = 0.8) +
+    scale_colour_manual(values = c(Mean = "#d94801", Median = "black"),
+                        name = NULL) +
+    scale_linetype_manual(values = c(Mean = "dashed", Median = "dotted"),
+                          name = NULL) +
+    scale_x_continuous(breaks = scales::breaks_pretty(n = 4)) +
+    labs(title = stringr::str_wrap(NUM_LABELS[[col]], 14), x = NULL,
+         y = if (col == NUMERIC[1]) "Count" else NULL) +
+    theme_eda(10) +
+    theme(plot.title = element_text(size = 10),
+          axis.text = element_text(size = 8))
+}
+
+p_num <- wrap_plots(lapply(NUMERIC, hist_plot), nrow = 1) +
+  plot_layout(guides = "collect") &
+  theme(legend.position = "bottom")
+
+cat_plot <- function(col) {
+  d <- df %>% filter(!is.na(.data[[col]])) %>%
+    count(level = .data[[col]]) %>%
+    mutate(level = fct_reorder(level, n, .desc = TRUE))
+  ggplot(d, aes(level, n)) +
+    geom_col(fill = fill_c, colour = edge_c, linewidth = 0.6, width = 0.7) +
+    geom_text(aes(label = n), vjust = -0.4, size = 3, family = "serif") +
+    scale_y_continuous(expand = expansion(mult = c(0, 0.15))) +
+    labs(title = stringr::str_wrap(CAT_LABELS[[col]], 14), x = NULL,
+         y = if (col == CATEGORICAL[1]) "Count" else NULL) +
+    theme_eda(10) +
+    theme(plot.title = element_text(size = 10),
+          axis.text.x = element_text(size = 8, angle = 90,
+                                     hjust = 1, vjust = 0.5),
+          axis.text.y = element_text(size = 8))
+}
+
+p_cat <- wrap_plots(lapply(CATEGORICAL, cat_plot), nrow = 1)
+
+p_combined <- (p_num / p_cat) +
+  plot_annotation(
+    title = "Variable Distributions",
+    caption = "Figure 3.2",
+    theme = theme(
+      plot.title   = element_text(face = "bold", size = 16, hjust = 0.5,
+                                  family = "serif"),
+      plot.caption = element_text(size = 11, hjust = 0.5, family = "serif",
+                                  margin = margin(t = 10))))
+
+print(p_combined)
+```
+
+
+```{r}
+
+
+
+# Boxplots (outlier check)
+p_box <- df %>%
+  select(all_of(NUMERIC)) %>%
+  pivot_longer(everything(), names_to = "variable") %>%
+  mutate(variable = factor(variable, levels = NUMERIC,
+                           labels = NUM_LABELS[NUMERIC])) %>%
+  ggplot(aes(x = "", y = value)) +
+  geom_boxplot(fill = "lightsteelblue", na.rm = TRUE) +
+  facet_wrap(~ variable, scales = "free_y", nrow = 1) +
+  labs(x = NULL, y = NULL, title = "Boxplots (outlier check)") +
+  theme_minimal(base_size = 12, base_family = "serif") +
+  theme(plot.title = element_text(face = "bold", hjust = 0.5))
+print(p_box)
+
+# Correlation heatmap
+corr <- cor(df[NUMERIC], use = "pairwise.complete.obs")
+corr_long <- as.data.frame(as.table(corr)) %>%
+  setNames(c("row", "col", "r")) %>%
+  mutate(i = match(row, NUMERIC), j = match(col, NUMERIC)) %>%
+  filter(i >= j & i != j) 
+
+p_corr <- ggplot(corr_long, aes(col, row, fill = r)) +
+  geom_tile(colour = "white") +
+  geom_text(aes(label = sprintf("%.2f", r)), size = 4) +
+  scale_fill_gradient2(low = "#3b4cc0", mid = "white", high = "#b40426",
+                       limits = c(-1, 1), name = "r") +
+  scale_x_discrete(limits = NUMERIC[-length(NUMERIC)]) +
+  scale_y_discrete(limits = rev(NUMERIC[-1])) +
+  coord_fixed() +
+  labs(x = NULL, y = NULL, title = "Correlation matrix (pairwise complete)") +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid = element_blank())
+print(p_corr)
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
