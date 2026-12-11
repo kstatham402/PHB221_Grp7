@@ -1,0 +1,19 @@
+{
+  "verified_date": "2026-12-11",
+  "report_url": "https://docs.google.com/document/d/14i8cV5UZT-5Mfew7hO8DZxrvj5A1q6IMELU58cLUJgU/edit",
+  "report_revision": "AHj4eMQ35o5XlML2ieoQYDM4TiB_WJRyTpqulAgpHm3EZouCwetRVtoVr-g8LGPfCZN-qni_haqPbOR9TMKbu-LrIrdPDOrpa-8lQvB1bgY",
+  "source": "02_data/ncbirths.csv",
+  "source_sha256": "9b07568f43621605492833e596fa8e329fce958419e341ef070b24e4e64b9c5a",
+  "source_rows": 1000,
+  "adjusted_rows": 998,
+  "verification": [
+    "Base R script executed successfully",
+    "R and Python coefficients, confidence intervals, Welch comparisons, F test, row diagnostics, HC3 intervals, and deletion sensitivity agree within floating-point tolerance",
+    "Three regenerated report figures match final-report source PNGs byte for byte"
+  ],
+  "figure_sha256": {
+    "Q4_age_differences.png": "9b054ddae560c1a4fe1f42b537700e4b66140a2bfa9b666f2b96d3c8e7b899be",
+    "Q4_shape.png": "ca5bfc6d44db294bfe0c8a594cde5322293e10b54234e5c17f8faab5bad35b06",
+    "Q4_variance_influence.png": "1ee392626568cc53a460dd3041665a1756fa929e2821dc2f82d985c2c6c54595"
+  }
+}
